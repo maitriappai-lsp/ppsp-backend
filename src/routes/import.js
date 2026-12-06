@@ -34,6 +34,7 @@ const express = require('express');
 const multer = require('multer');
 const ExcelJS = require('exceljs');
 const pool = require('../db');
+const { isAdminLike, isProgrammeAdmin, PROGRAMME_ADMIN_VIEW_ONLY } = require('../roles');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
@@ -611,7 +612,11 @@ router.post('/:table', upload.single('file'), async (req, res, next) => {
     if (rows.length === 0) return res.status(400).json({ error: 'No data rows found in the sheet.' });
 
     const ctx = { userId: req.user?.sub };
-    if (req.user?.role !== 'Admin') {
+    // A Programme Admin may import everything an Admin can except the view-only masters.
+    if (isProgrammeAdmin(req.user?.role) && PROGRAMME_ADMIN_VIEW_ONLY.has(req.params.table)) {
+      return res.status(403).json({ error: 'A Programme Admin can view this but not change it.' });
+    }
+    if (!isAdminLike(req.user?.role)) {
       // Only the three facilitator lists may be imported by a non-admin, and only
       // into their own beneficiary.
       if (!FACILITATOR_IMPORTS.has(req.params.table)) {

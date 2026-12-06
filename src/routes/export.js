@@ -11,6 +11,7 @@ const ExcelJS = require('exceljs');
 const pool = require('../db');
 const { rowToRecord } = require('../caseConvert');
 const { TABLES: GENERIC_TABLES } = require('./tables');
+const { isAdminLike } = require('../roles');
 
 const router = express.Router();
 
@@ -128,7 +129,7 @@ router.get('/table/:table', async (req, res, next) => {
     }
 
     // A facilitator can only export their OWN leave and permission requests.
-    if (req.params.table === 'leaveRequests' && req.user?.role !== 'Admin') {
+    if (req.params.table === 'leaveRequests' && !isAdminLike(req.user?.role)) {
       rows = rows.filter((r) => r.resource_id === req.user.sub);
     }
 

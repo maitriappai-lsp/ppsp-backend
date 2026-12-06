@@ -26,6 +26,7 @@ const express = require('express');
 const pool = require('../db');
 const { rowToRecord } = require('../caseConvert');
 const { timeToMinutes } = require('../scheduleRules');
+const { isAdminLike } = require('../roles');
 
 const router = express.Router();
 
@@ -201,7 +202,7 @@ router.post('/save', async (req, res, next) => {
 router.post('/admin-save', async (req, res, next) => {
   const client = await pool.connect();
   try {
-    if (req.user.role !== 'Admin') throw new HttpError(403, 'Only an admin can do this.');
+    if (!isAdminLike(req.user.role)) throw new HttpError(403, 'Only an admin can do this.');
     const { id = null, auditorId = null, status = 'Submitted', header = {}, details = [] } = req.body || {};
     if (!['Draft', 'Submitted'].includes(status)) throw new HttpError(400, 'Status must be Draft or Submitted.');
     if (!Array.isArray(details)) throw new HttpError(400, 'Details must be a list.');

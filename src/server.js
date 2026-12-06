@@ -15,6 +15,7 @@ const dsrRouter = require('./routes/dsr');
 const auditRouter = require('./routes/audit');
 const systemParametersRouter = require('./routes/systemParameters');
 const { rowToRecord } = require('./caseConvert');
+const { isAdminLike } = require('./roles');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -46,7 +47,7 @@ app.get('/api/db', async (req, res, next) => {
       data[k] = tables[i];
     });
     // A facilitator only receives their own leave and permission requests.
-    if (req.user?.role !== 'Admin') {
+    if (!isAdminLike(req.user?.role)) {
       data.leaveRequests = (data.leaveRequests || []).filter((r) => r.resourceId === req.user.sub);
     }
     const { rows: overrideRows } = await pool.query('SELECT * FROM overrides ORDER BY timestamp DESC');

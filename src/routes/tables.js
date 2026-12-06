@@ -21,6 +21,7 @@ const bcrypt = require('bcryptjs');
 const pool = require('../db');
 const { recordToRow, rowToRecord } = require('../caseConvert');
 const { checkWriteRules, timeToMinutes } = require('../scheduleRules');
+const { isAdminLike, programmeAdminBlock } = require('../roles');
 
 const router = express.Router({ mergeParams: true });
 
@@ -127,7 +128,7 @@ function validateLeave(rec) {
 // Returns { error, status } to refuse, or { record } / { patch } with the values
 // to save, or {} to carry on unchanged.
 async function leaveWriteRules(req, { record, patch, id, deleting }) {
-  const isAdmin = req.user?.role === 'Admin';
+  const isAdmin = isAdminLike(req.user?.role);
   const stamp = { updatedBy: req.user.sub, updatedAt: new Date().toISOString() };
   // a Leave carries no permission fields and vice versa
   const clearOther = (rec) =>
@@ -170,7 +171,7 @@ async function leaveWriteRules(req, { record, patch, id, deleting }) {
 
 // Facilitators only ever receive their own leave requests.
 function visibleTo(req, clientTable, rows) {
-  if (clientTable === 'leaveRequests' && req.user?.role !== 'Admin') return rows.filter((r) => r.resourceId === req.user.sub);
+  if (clientTable === 'leaveRequests' && !isAdminLike(req.user?.role)) return rows.filter((r) => r.resourceId === req.user.sub);
   return rows;
 }
 
@@ -202,9 +203,12 @@ const ADMIN_WRITE_ONLY = new Set(['dsr', 'dsrDetail', 'dsrOverrides', 'audits', 
 
 router.param('table', (req, res, next, table) => {
   if (!sqlTable(table)) return res.status(404).json({ error: `Unknown table "${table}"` });
-  if (req.method !== 'GET' && ADMIN_WRITE_ONLY.has(table) && req.user?.role !== 'Admin') {
+  if (req.method !== 'GET' && ADMIN_WRITE_ONLY.has(table) && !isAdminLike(req.user?.role)) {
     return res.status(403).json({ error: 'DSRs are saved from the DSR screen.' });
   }
+  // A Programme Admin has view-only tables and tables they can't delete from.
+  const blocked = programmeAdminBlock(req.user?.role, req.method, table);
+  if (blocked) return res.status(403).json({ error: blocked });
   next();
 });
 
