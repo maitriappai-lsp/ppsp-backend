@@ -52,6 +52,7 @@ const TABLES = {
   auditCategories: 'audit_category_master', // id = the category number, e.g. '2.13'
   dsrOverrides: 'dsr_override', // admin approvals to file a DSR for a date + beneficiary
   leaveRequests: 'leave_permission', // leave and permission requests
+  exceptionReviews: 'exception_review', // the "Done" tick on the dashboard's Exceptions tab (admins only)
 };
 
 // Tables a Facilitator may write, but ONLY for the beneficiary they are
@@ -169,8 +170,9 @@ async function leaveWriteRules(req, { record, patch, id, deleting }) {
   return error ? { error, status: 400 } : { patch: p };
 }
 
-// Facilitators only ever receive their own leave requests.
+// Facilitators only ever receive their own leave requests, and no exception reviews.
 function visibleTo(req, clientTable, rows) {
+  if (clientTable === 'exceptionReviews' && !isAdminLike(req.user?.role)) return [];
   if (clientTable === 'leaveRequests' && !isAdminLike(req.user?.role)) return rows.filter((r) => r.resourceId === req.user.sub);
   return rows;
 }
@@ -190,8 +192,15 @@ function scrub(clientTable, record) {
 
 async function fetchTable(clientTable) {
   const table = sqlTable(clientTable);
-  const { rows } = await pool.query(`SELECT * FROM ${table} ORDER BY id`);
-  return rows.map((r) => scrub(clientTable, rowToRecord(r)));
+  try {
+    const { rows } = await pool.query(`SELECT * FROM ${table} ORDER BY id`);
+    return rows.map((r) => scrub(clientTable, rowToRecord(r)));
+  } catch (err) {
+    // The exception_review table is newer than the rest: until db/add-exception-review.sql
+    // has been run, treat it as empty rather than failing the whole app's data load.
+    if (clientTable === 'exceptionReviews' && err.code === '42P01') return [];
+    throw err;
+  }
 }
 
 // A facilitator's DSR must go through POST /api/dsr/save, which enforces
@@ -199,12 +208,17 @@ async function fetchTable(clientTable) {
 // POST /api/audit/save; only the Admin may grant the approvals that let a
 // facilitator file for another date, or change the audit checklist. These tables are
 // therefore read-only through the generic routes for everyone except the Admin.
-const ADMIN_WRITE_ONLY = new Set(['dsr', 'dsrDetail', 'dsrOverrides', 'audits', 'auditDetail', 'auditCategories']);
+const ADMIN_WRITE_ONLY = new Set(['dsr', 'dsrDetail', 'dsrOverrides', 'audits', 'auditDetail', 'auditCategories', 'exceptionReviews']);
+
+// The message for a non-admin writing to an admin-only table.
+function clientOnlyAdminMessage(table) {
+  return table === 'exceptionReviews' ? 'Only an admin can tick exceptions.' : 'DSRs are saved from the DSR screen.';
+}
 
 router.param('table', (req, res, next, table) => {
   if (!sqlTable(table)) return res.status(404).json({ error: `Unknown table "${table}"` });
   if (req.method !== 'GET' && ADMIN_WRITE_ONLY.has(table) && !isAdminLike(req.user?.role)) {
-    return res.status(403).json({ error: 'DSRs are saved from the DSR screen.' });
+    return res.status(403).json({ error: clientOnlyAdminMessage(table) });
   }
   // A Programme Admin has view-only tables and tables they can't delete from.
   const blocked = programmeAdminBlock(req.user?.role, req.method, table);
@@ -240,6 +254,7 @@ function friendlyDuplicateMessage(constraintName, err) {
     audit_detail_audit_category_unique: 'This audit already has an answer for that checklist item.',
     audit_category_master_pkey: 'That category number already exists.',
     dsr_override_unique: 'This facilitator already has an approval for that beneficiary and date.',
+    exception_review_key_unique: 'Someone has already ticked this one.',
   };
   if (known[constraintName]) return known[constraintName];
   // The allocation trigger raises its own readable message.
@@ -298,6 +313,22 @@ router.post('/:table', async (req, res, next) => {
     const ownError = await ownBeneficiaryCheck(req, clientTable, { record });
     if (ownError) return res.status(403).json({ error: ownError });
     record = stampFacilitator(req, clientTable, record);
+
+    // A "Done" tick: only these fields are taken from the client; who ticked it and
+    // when always come from the login.
+    if (clientTable === 'exceptionReviews') {
+      if (!record.exceptionKey || !record.exceptionType) {
+        return res.status(400).json({ error: 'exceptionKey and exceptionType are required' });
+      }
+      record = {
+        id: record.id,
+        exceptionKey: record.exceptionKey,
+        exceptionType: record.exceptionType,
+        ...(record.remarks ? { remarks: record.remarks } : {}),
+        reviewedBy: req.user.sub,
+        reviewedAt: new Date().toISOString(),
+      };
+    }
 
     if (clientTable === 'leaveRequests') {
       const rules = await leaveWriteRules(req, { record });

@@ -49,6 +49,7 @@ app.get('/api/db', async (req, res, next) => {
     // A facilitator only receives their own leave and permission requests.
     if (!isAdminLike(req.user?.role)) {
       data.leaveRequests = (data.leaveRequests || []).filter((r) => r.resourceId === req.user.sub);
+      data.exceptionReviews = []; // admin-only
     }
     const { rows: overrideRows } = await pool.query('SELECT * FROM overrides ORDER BY timestamp DESC');
     const { rows: spRows } = await pool.query('SELECT * FROM system_parameters LIMIT 1');

@@ -631,3 +631,17 @@ END $$;
 -- audit are the facilitators being visited at that beneficiary, not the auditor.
 ALTER TABLE audit_header ADD COLUMN IF NOT EXISTS auditor_id TEXT REFERENCES resources(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS audit_header_auditor_idx ON audit_header (auditor_id);
+
+-- ---------------------------------------------------------------------------
+-- Exception reviews: the "Done" tick on the Admin dashboard's Exceptions tab.
+-- (Also available on its own as db/add-exception-review.sql.)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS exception_review (
+  id              TEXT PRIMARY KEY,
+  exception_key   TEXT NOT NULL,
+  exception_type  TEXT NOT NULL CHECK (exception_type IN ('rag', 'noDsr', 'late', 'nonAssigned', 'audit')),
+  reviewed_by     TEXT REFERENCES resources(id) ON DELETE SET NULL,
+  reviewed_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  remarks         TEXT,
+  CONSTRAINT exception_review_key_unique UNIQUE (exception_key)
+);
