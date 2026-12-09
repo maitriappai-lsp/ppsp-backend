@@ -22,6 +22,7 @@ const pool = require('../db');
 const { recordToRow, rowToRecord } = require('../caseConvert');
 const { checkWriteRules, timeToMinutes } = require('../scheduleRules');
 const { isAdminLike, programmeAdminBlock } = require('../roles');
+const { nameUploadFile } = require('../uploadNaming');
 
 const router = express.Router({ mergeParams: true });
 
@@ -364,7 +365,10 @@ router.post('/:table', async (req, res, next) => {
           `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders}) RETURNING *`,
           values
         );
-        return res.status(201).json(scrub(clientTable, rowToRecord(rows[0])));
+        let saved = rowToRecord(rows[0]);
+        // A facilitator's upload: give the file its readable name in R2 (see uploadNaming.js).
+        if (clientTable === 'uploads') saved = await nameUploadFile(pool, saved);
+        return res.status(201).json(scrub(clientTable, saved));
       } catch (err) {
         const isIdConflict = err.code === '23505' && /_pkey$/.test(err.constraint || '');
         if (!isIdConflict || !idPattern) {

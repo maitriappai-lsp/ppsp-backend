@@ -21,11 +21,18 @@ const r2Configured = !!(
 
 let s3Client = null;
 let PutObjectCommand = null;
+let CopyObjectCommand = null;
+let DeleteObjectCommand = null;
+let HeadObjectCommand = null;
 if (r2Configured) {
   // Only required when actually configured, so local-disk-only setups
   // don't need @aws-sdk/client-s3 installed at all.
-  const { S3Client, PutObjectCommand: POC } = require('@aws-sdk/client-s3');
+  const sdk = require('@aws-sdk/client-s3');
+  const { S3Client, PutObjectCommand: POC } = sdk;
   PutObjectCommand = POC;
+  CopyObjectCommand = sdk.CopyObjectCommand;
+  DeleteObjectCommand = sdk.DeleteObjectCommand;
+  HeadObjectCommand = sdk.HeadObjectCommand;
   s3Client = new S3Client({
     region: 'auto',
     endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
@@ -71,4 +78,48 @@ async function saveFile(file) {
   return { storagePath: `/uploads/${key}`, url: null };
 }
 
-module.exports = { saveFile, r2Configured };
+// ---- Renaming an uploaded file (R2 only) ------------------------------------
+// The app uploads a file first (it gets the generated key above), then saves the
+// uploads record. uploadNaming.js then gives the file its readable name by copying
+// the object to the new key and deleting the old one -- done on the server, so
+// apps already installed need no change.
+
+// A key made by keyFor() above: 13-digit timestamp, 16 hex characters, extension.
+const GENERATED_KEY = /^\d{13}-[0-9a-f]{16}\.[A-Za-z0-9]{1,10}$/;
+const isGeneratedKey = (key) => GENERATED_KEY.test(String(key || ''));
+
+const publicUrlFor = (key) => `${process.env.R2_PUBLIC_URL_BASE.replace(/\/$/, '')}/${encodeURIComponent(key)}`;
+
+async function objectExists(key) {
+  try {
+    await s3Client.send(new HeadObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }));
+    return true;
+  } catch (err) {
+    if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) return false;
+    throw err;
+  }
+}
+
+// Copies `fromKey` to the first free name of the form `base.ext`, `base_2.ext`,
+// `base_3.ext`, ... and returns the new key. The original is left in place.
+async function copyToFreeKey(fromKey, base, ext) {
+  for (let n = 1; n <= 200; n++) {
+    const key = n === 1 ? `${base}${ext}` : `${base}_${n}${ext}`;
+    if (await objectExists(key)) continue;
+    await s3Client.send(
+      new CopyObjectCommand({
+        Bucket: process.env.R2_BUCKET_NAME,
+        CopySource: `${process.env.R2_BUCKET_NAME}/${encodeURIComponent(fromKey)}`,
+        Key: key,
+      })
+    );
+    return key;
+  }
+  throw new Error(`No free file name for ${base}${ext}`);
+}
+
+async function deleteObject(key) {
+  await s3Client.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }));
+}
+
+module.exports = { saveFile, r2Configured, isGeneratedKey, publicUrlFor, copyToFreeKey, deleteObject };
