@@ -26,6 +26,19 @@ app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
 
 app.get('/health', (req, res) => res.json({ ok: true }));
 
+// Any write invalidates the GET /api/db cache (see below). Marked when the request
+// starts (so a load already in progress is not kept) and again when it finishes.
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    dbVersion += 1;
+    res.on('finish', () => {
+      dbVersion += 1;
+      dbCache = null;
+    });
+  }
+  next();
+});
+
 // Public: login + forced password change happen before a token exists.
 app.use('/api/auth', authRouter);
 
@@ -38,30 +51,73 @@ app.use('/api', requireAuth);
 // materialMaster, studentMaster, bookMaster, allocations, stockUpdate,
 // bookUpdate, dsr, dsrDetail, audits, auditDetail, auditCategories) plus
 // overrides and systemParameters.
+// ---- A short-lived cache for GET /api/db ------------------------------------------
+// Every phone with the app open asks for this whole payload every 15 seconds. Running
+// ~30 queries against Neon for each of those requests is what used up Neon's monthly
+// network-transfer allowance, so the payload is built once and shared:
+//   - it is rebuilt when any write (POST / PATCH / PUT / DELETE anywhere under /api,
+//     including logins and password changes) has happened since it was built,
+//   - and at the latest every DB_CACHE_MS (5 minutes), which also covers changes made to
+//     the database outside this server (a restore, a migration, SQL run by hand).
+// The cache holds the data exactly as the database returned it; what each person may
+// see (their own leave requests, no exception ticks for facilitators) is applied per
+// request, below, so nothing is shared between people that shouldn't be.
+// Set DB_CACHE_SECONDS in the environment to change it (use a small number such as 15 if this
+// server is ever run as more than one instance, because writes only reset the copy held by
+// the instance that handled them).
+const DB_CACHE_MS = (Number(process.env.DB_CACHE_SECONDS) || 300) * 1000;
+let dbVersion = 0; // goes up after every write
+let dbCache = null; // { version, at, payload }
+let dbLoading = null; // { version, promise }: one load shared by requests that arrive together
+
+async function loadAllData() {
+  const keys = Object.keys(TABLES);
+  const tables = await Promise.all(keys.map(fetchTable));
+  const data = {};
+  keys.forEach((k, i) => {
+    data[k] = tables[i];
+  });
+  const { rows: overrideRows } = await pool.query('SELECT * FROM overrides ORDER BY timestamp DESC');
+  const { rows: spRows } = await pool.query('SELECT * FROM system_parameters LIMIT 1');
+  // Which students worked on each DSR line (read-only here; written by the DSR screens).
+  const { rows: dsrStudentRows } = await pool.query('SELECT * FROM dsr_detail_students');
+  return {
+    ...data,
+    dsrDetailStudents: dsrStudentRows.map(rowToRecord),
+    overrides: overrideRows.map(rowToRecord),
+    systemParameters: spRows[0] ? rowToRecord(spRows[0]) : null,
+  };
+}
+
+function getAllData() {
+  if (dbCache && dbCache.version === dbVersion && Date.now() - dbCache.at < DB_CACHE_MS) return Promise.resolve(dbCache.payload);
+  if (dbLoading && dbLoading.version === dbVersion) return dbLoading.promise;
+  const version = dbVersion;
+  const promise = loadAllData()
+    .then((payload) => {
+      // Only keep it if nothing was written while it was being built.
+      if (version === dbVersion) dbCache = { version, at: Date.now(), payload };
+      return payload;
+    })
+    .finally(() => {
+      if (dbLoading && dbLoading.promise === promise) dbLoading = null;
+    });
+  dbLoading = { version, promise };
+  return promise;
+}
+
 app.get('/api/db', async (req, res, next) => {
   try {
-    const keys = Object.keys(TABLES);
-    const tables = await Promise.all(keys.map(fetchTable));
-    const data = {};
-    keys.forEach((k, i) => {
-      data[k] = tables[i];
-    });
+    const payload = await getAllData();
     // A facilitator only receives their own leave and permission requests.
     if (!isAdminLike(req.user?.role)) {
-      data.leaveRequests = (data.leaveRequests || []).filter((r) => r.resourceId === req.user.sub);
-      data.exceptionReviews = []; // admin-only
+      return res.json({
+        ...payload,
+        leaveRequests: (payload.leaveRequests || []).filter((r) => r.resourceId === req.user.sub),
+        exceptionReviews: [], // admin-only
+      });
     }
-    const { rows: overrideRows } = await pool.query('SELECT * FROM overrides ORDER BY timestamp DESC');
-    const { rows: spRows } = await pool.query('SELECT * FROM system_parameters LIMIT 1');
-    // Which students worked on each DSR line (read-only here; written by the DSR screens).
-    const { rows: dsrStudentRows } = await pool.query('SELECT * FROM dsr_detail_students');
-
-    res.json({
-      ...data,
-      dsrDetailStudents: dsrStudentRows.map(rowToRecord),
-      overrides: overrideRows.map(rowToRecord),
-      systemParameters: spRows[0] ? rowToRecord(spRows[0]) : null,
-    });
+    res.json(payload);
   } catch (err) {
     next(err);
   }
