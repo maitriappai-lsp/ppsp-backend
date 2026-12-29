@@ -231,7 +231,11 @@ router.param('table', (req, res, next, table) => {
 // normally loads everything at once via GET /api/db).
 router.get('/:table', async (req, res, next) => {
   try {
-    res.json(visibleTo(req, req.params.table, await fetchTable(req.params.table)));
+    if (!TABLES[req.params.table]) return res.status(404).json({ error: `Unknown table "${req.params.table}"` });
+    // The same trimmed data GET /api/db sends this person (loaded lazily: dataCache requires this file).
+    const { getPayloadFor } = require('../dataCache');
+    const payload = await getPayloadFor(req.user);
+    res.json(payload[req.params.table] || []);
   } catch (err) {
     next(err);
   }

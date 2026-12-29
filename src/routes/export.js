@@ -71,8 +71,10 @@ router.get('/:type', async (req, res, next) => {
     const config = EXPORTS[req.params.type];
     if (!config) return res.status(404).json({ error: `Unknown export type "${req.params.type}"` });
 
-    const { from, to, facilitatorId } = req.query;
+    const { from, to } = req.query;
     if (!from || !to) return res.status(400).json({ error: 'from and to (YYYY-MM-DD) are required' });
+    // A facilitator can only export their OWN rows, whatever the request asks for.
+    const facilitatorId = isAdminLike(req.user?.role) ? req.query.facilitatorId : req.user.sub;
 
     // Optional ?ids=a,b,c: only those rows (what a screen has filtered down to).
     const ids = req.query.ids ? String(req.query.ids).split(',').filter(Boolean) : null;
@@ -114,7 +116,18 @@ router.get('/table/:table', async (req, res, next) => {
     const table = GENERIC_TABLES[req.params.table];
     if (!table) return res.status(404).json({ error: `Unknown table "${req.params.table}"` });
 
-    const idsParam = req.query.ids;
+    let idsParam = req.query.ids;
+    if (!isAdminLike(req.user?.role)) {
+      // Only the rows this person's app is sent (see payloadScope.js), narrowed by ?ids= if given.
+      const { getPayloadFor } = require('../dataCache');
+      const mine = ((await getPayloadFor(req.user))[req.params.table] || []).map((r) => r.id);
+      const wanted = idsParam ? new Set(String(idsParam).split(',').map((s) => s.trim())) : null;
+      let allowed = mine.filter((id) => !wanted || wanted.has(id));
+      // Other staff appear in the app as id and name only, but this export reads every column,
+      // so a facilitator can export only their own staff record.
+      if (req.params.table === 'resources') allowed = allowed.filter((id) => id === req.user.sub);
+      idsParam = allowed.length > 0 ? allowed.join(',') : '__none__';
+    }
     let rows;
     if (idsParam) {
       const ids = String(idsParam).split(',').map((s) => s.trim()).filter(Boolean);

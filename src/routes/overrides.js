@@ -7,6 +7,7 @@
 const express = require('express');
 const pool = require('../db');
 const { recordToRow, rowToRecord } = require('../caseConvert');
+const { isAdminLike } = require('../roles');
 
 const router = express.Router();
 
@@ -17,6 +18,7 @@ async function nextOverrideId() {
 
 router.get('/', async (req, res, next) => {
   try {
+    if (!isAdminLike(req.user?.role)) return res.status(403).json({ error: 'Only an admin can see the overrides log.' });
     const { rows } = await pool.query('SELECT * FROM overrides ORDER BY timestamp DESC');
     res.json(rows.map(rowToRecord));
   } catch (err) {
